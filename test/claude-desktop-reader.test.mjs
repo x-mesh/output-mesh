@@ -3,6 +3,8 @@ import { brotliCompressSync, gzipSync } from 'node:zlib';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { describeArtifact } from '../lib/search.mjs';
+import { importPath } from '../lib/importer.mjs';
 import { CatalogStore } from '../lib/store.mjs';
 import { ClaudeDesktopReader, parseClaudeCacheEntry } from '../lib/claude-desktop-reader.mjs';
 
@@ -222,4 +224,152 @@ describe('Claude Desktop local cache reader', () => {
     expect((await reader.sweep(store)).found).toBe(0);
     expect(store.getState('claude.last_sweep_code')).toBe('entry_invalid');
   });
+});
+
+test('indexes successful Code Desktop writes and edits from cached event pages', async () => {
+  const cache = join(dir, 'Cache_Data');
+  const output = join(dir, 'managed');
+  mkdirSync(cache);
+  const session = 'cse_01SyntheticSession';
+  const url = 'https://claude.ai/v1/code/sessions/' + session;
+  const filePath = '/work/sample-project/README.md';
+  const event = (created_at, tool_use_result, is_error = false) => ({
+    created_at,
+    payload: { message: { content: [{ type: 'tool_result', is_error }] }, tool_use_result },
+  });
+  writeFileSync(join(cache, 'title'), envelope(url, JSON.stringify({ title: 'sample-project', updated_at: '2026-12-05T10:00:00Z' })));
+  writeFileSync(join(cache, 'old'), envelope(url + '/events?cursor=old', JSON.stringify({ data: [
+    event('2026-12-05T09:00:00Z', { filePath, type: 'create', content: '# Before' }),
+    event('2026-12-05T11:00:00Z', { filePath, type: 'update', content: 'failed' }, true),
+  ] })));
+  const recent = join(cache, 'recent');
+  writeFileSync(recent, simpleCache(url + '/events?cursor=recent', encoder.encode(JSON.stringify({ data: [
+    event('2026-12-05T10:00:00Z', { filePath, originalFile: '# Before', oldString: 'Before', newString: 'After' }),
+  ] })), 'br'));
+  const reader = new ClaudeDesktopReader({ cacheDataRoot: cache, outputDir: output });
+  expect((await reader.sweep(store)).inserted).toBe(1);
+  const artifact = store.db.query('SELECT a.abs_path, o.session_ref, o.session_title FROM artifacts a JOIN artifact_origins o ON o.artifact_id = a.id').get();
+  expect(artifact).toMatchObject({ session_ref: session, session_title: 'sample-project' });
+  expect(readFileSync(artifact.abs_path, 'utf8')).toBe('# After');
+  unlinkSync(recent);
+  expect((await reader.sweep(store)).unchanged).toBe(1);
+  expect(readFileSync(artifact.abs_path, 'utf8')).toBe('# After');
+});
+
+test('repairs the origin of an existing project document without changing its identity', async () => {
+  const output = join(dir, 'managed');
+  const folder = join(output, 'project-documents', UUID);
+  const path = join(folder, 'document.md');
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(path, `# Synthetic project document\n\n[Claude Desktop 원본](https://claude.ai/code/artifact/${UUID})\n`);
+  await importPath(store, path);
+  const { id } = store.db.query('SELECT id FROM artifacts').get();
+  expect(store.originsOf(id)[0].collector).toBe('import');
+
+  const reader = new ClaudeDesktopReader({ cacheDataRoot: join(dir, 'missing-cache'), outputDir: output });
+  await reader.sweep(store);
+  expect(store.db.query('SELECT id FROM artifacts').all()).toEqual([{ id }]);
+  expect(store.originsOf(id)).toMatchObject([{ collector: 'claude-app', session_ref: UUID, session_title: 'Synthetic project document' }]);
+  expect(store.originsOf(id)).toHaveLength(1);
+});
+
+test('places a moved Claude project document under its project with the same artifact ID', async () => {
+  const output = join(dir, 'claude-app-artifacts');
+  const legacy = join(output, 'project-documents', UUID, 'document.md');
+  const workspace = join(output, 'project-documents', 'chan_01Synthetic', 'Sample Project');
+  const projectPath = join(workspace, UUID, 'document.md');
+  const body = `# Synthetic project document\n\n[Claude Desktop 원본](https://claude.ai/code/artifact/${UUID})\n`;
+  for (const path of [legacy, projectPath]) {
+    mkdirSync(join(path, '..'), { recursive: true });
+    writeFileSync(path, body);
+    await importPath(store, path, { claudeOutputDir: output });
+  }
+  const artifacts = store.db.query('SELECT id, abs_path FROM artifacts').all();
+  expect(artifacts).toEqual([{ id: 1, abs_path: projectPath }]);
+  expect(store.originsOf(1)).toMatchObject([{ collector: 'claude-app', workspace }]);
+  expect(describeArtifact(store, 1).location).toEqual({ project: 'Sample Project', projectRef: 'chan_01Synthetic' });
+});
+
+test('keeps the latest reconstructed body after its cache entry expires', async () => {
+  const cache = join(dir, 'cache');
+  const output = join(dir, 'out');
+  mkdirSync(cache);
+  const old = '2026-09-30T09:00:00Z';
+  const recent = '2026-09-30T10:00:00Z';
+  for (const [name, at] of [['old', old], ['new', recent]]) {
+    const value = { uuid: CONV, updated_at: at, current_leaf_message_uuid: 'm1', chat_messages: [
+      message('m1', null, at, [tool('create_file', { path: '/mnt/user-data/outputs/plan.md', file_text: name })]),
+    ] };
+    writeFileSync(join(cache, name), envelope(conversationUrl(name), JSON.stringify(value)));
+  }
+  const reader = new ClaudeDesktopReader({ cacheDataRoot: cache, outputDir: output });
+  await reader.sweep(store);
+  const path = join(output, CONV, 'plan.md');
+  expect(readFileSync(path, 'utf8')).toBe('new');
+  unlinkSync(join(cache, 'new'));
+  await new ClaudeDesktopReader({ cacheDataRoot: cache, outputDir: output }).sweep(store);
+  expect(readFileSync(path, 'utf8')).toBe('new');
+});
+
+test('uses the newest available frame title and keeps it after eviction', async () => {
+  const cache = join(dir, 'cache');
+  mkdirSync(cache);
+  writeFileSync(join(cache, 'frame'), simpleCache('https://' + UUID + '.frame.claudeusercontent.com/_f/1/', encoder.encode('<html><body>Frame</body></html>')));
+  for (const [name, mtime] of [['old', 100], ['new', 200]]) {
+    const path = join(cache, name);
+    writeFileSync(path, envelope('https://claude.ai/api/user_artifacts?view=' + name, JSON.stringify({ artifacts: [{ uuid: UUID, title: name }] })));
+    utimesSync(path, mtime, mtime);
+  }
+  const reader = new ClaudeDesktopReader({ cacheDataRoot: cache, outputDir: join(dir, 'out') });
+  expect((await reader.artifacts()).artifacts[0].title).toBe('new');
+  await reader.sweep(store);
+  unlinkSync(join(cache, 'new'));
+  await reader.sweep(store);
+  expect(store.originsOf(1)[0].session_title).toBe('new');
+});
+
+test('keeps distinct Code files whose paths differ only in case', async () => {
+  const cache = join(dir, 'cache');
+  mkdirSync(cache);
+  const url = 'https://claude.ai/v1/code/sessions/cse_Case/events';
+  const names = ['Plan.md', 'plan.md'];
+  writeFileSync(join(cache, 'events'), envelope(url, JSON.stringify({ data: names.map((name) => ({
+    created_at: '2026-12-05T10:00:00Z',
+    payload: {
+      message: { content: [{ type: 'tool_result' }] },
+      tool_use_result: { filePath: '/remote/' + name, type: 'create', content: name },
+    },
+  })) })));
+  const reader = new ClaudeDesktopReader({ cacheDataRoot: cache, outputDir: join(dir, 'out') });
+  expect((await reader.sweep(store)).inserted).toBe(2);
+  const rows = store.db.query('SELECT abs_path FROM artifacts').all();
+  expect(rows.map((row) => readFileSync(row.abs_path, 'utf8')).sort()).toEqual(names);
+});
+
+test('indexes all open project documents and records each capture state', async () => {
+  const output = join(dir, 'claude-app-artifacts');
+  const documents = [UUID, CONV].map((id) => {
+    const folder = join(output, 'project-documents', 'chan_01Synthetic', 'Sample Project', id);
+    mkdirSync(folder, { recursive: true });
+    const path = join(folder, 'document.md');
+    writeFileSync(path, `# Document\n\n[Claude Desktop 원본](https://claude.ai/code/artifact/${id})\n`);
+    return { path, changed: true };
+  });
+  let status = 'ok';
+  const reader = new ClaudeDesktopReader({
+    outputDir: output,
+    cacheDataRoot: join(dir, 'missing-cache'),
+    captureProjects: true,
+    readProjectDocuments: async () => ({ status, documents: status === 'ok' ? documents : [] }),
+  });
+  await reader.sweep(store);
+  expect(store.counts().artifacts).toBe(2);
+  expect(store.getState('claude.projects.open_count')).toBe('2');
+  for (const next of ['permission_required', 'app_closed', 'no_document']) {
+    status = next;
+    await reader.sweep(store);
+    expect(store.getState('claude.projects.status')).toBe(next);
+    expect(store.getState('claude.projects.open_count')).toBe('0');
+  }
+  expect(store.counts().artifacts).toBe(2);
 });
