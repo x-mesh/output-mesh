@@ -8,6 +8,16 @@ lives in `package.json`; `output-mesh --version` and the explorer footer show it
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-05
+
+### Added
+
+- **claude:** collect desktop project documents and code outputs
+
+### Fixed
+
+- **claude:** resume interrupted managed file relocations
+
 ## [0.13.0] - 2026-10-14
 
 ### Added
