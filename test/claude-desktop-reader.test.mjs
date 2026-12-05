@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describeArtifact } from '../lib/search.mjs';
@@ -372,4 +373,56 @@ test('indexes all open project documents and records each capture state', async 
     expect(store.getState('claude.projects.open_count')).toBe('0');
   }
   expect(store.counts().artifacts).toBe(2);
+});
+
+test('retries interrupted project document relocation after the project closes', async () => {
+  const output = join(dir, 'managed');
+  const oldPath = join(output, 'project-documents', UUID, 'document.md');
+  const newPath = join(output, 'project-documents', 'chan_Project', 'Sample Project', UUID, 'document.md');
+  for (const path of [oldPath, newPath]) {
+    mkdirSync(join(path, '..'), { recursive: true });
+    writeFileSync(path, `# Project document\n\n[Claude Desktop 원본](https://claude.ai/code/artifact/${UUID})\n`);
+  }
+  await importPath(store, oldPath, { claudeOutputDir: output });
+  const index = store.upsertSearchDoc;
+  store.upsertSearchDoc = () => { throw new Error('interrupted indexing'); };
+  await expect(importPath(store, newPath, { claudeOutputDir: output })).rejects.toThrow('interrupted indexing');
+  expect(existsSync(oldPath)).toBe(true);
+  expect(store.byPathKey(newPath).id).toBe(1);
+  store.upsertSearchDoc = index;
+  await new ClaudeDesktopReader({ cacheDataRoot: join(dir, 'missing-cache'), outputDir: output }).sweep(store);
+  expect(existsSync(oldPath)).toBe(false);
+  expect(store.byPathKey(newPath).id).toBe(1);
+  expect(store.db.query('SELECT path FROM search_docs WHERE artifact_id = 1').get().path).toBe(newPath);
+});
+
+test('retries interrupted Code artifact relocation after the cache entry expires', async () => {
+  const cache = join(dir, 'cache');
+  const output = join(dir, 'managed');
+  mkdirSync(cache);
+  const session = 'cse_Legacy';
+  const filePath = '/remote/Plan.md';
+  const legacyHash = createHash('sha256').update(filePath.toLowerCase()).digest('hex');
+  const oldPath = join(output, 'code', session, legacyHash, 'Plan.md');
+  mkdirSync(join(oldPath, '..'), { recursive: true });
+  writeFileSync(oldPath, 'old');
+  await importPath(store, oldPath);
+  const event = join(cache, 'events');
+  writeFileSync(event, envelope('https://claude.ai/v1/code/sessions/' + session + '/events', JSON.stringify({ data: [{
+    created_at: '2026-12-05T10:00:00Z',
+    payload: { message: { content: [{ type: 'tool_result' }] }, tool_use_result: { filePath, type: 'update', content: 'new' } },
+  }] })));
+  const index = store.upsertSearchDoc;
+  store.upsertSearchDoc = () => { throw new Error('interrupted indexing'); };
+  const reader = new ClaudeDesktopReader({ cacheDataRoot: cache, outputDir: output });
+  expect((await reader.sweep(store)).failed).toBe(1);
+  expect(existsSync(oldPath)).toBe(true);
+  const newPath = store.db.query('SELECT abs_path FROM artifacts WHERE id = 1').get().abs_path;
+  expect(newPath).not.toBe(oldPath);
+  store.upsertSearchDoc = index;
+  unlinkSync(event);
+  await new ClaudeDesktopReader({ cacheDataRoot: cache, outputDir: output }).sweep(store);
+  expect(existsSync(oldPath)).toBe(false);
+  expect(store.db.query('SELECT path FROM search_docs WHERE artifact_id = 1').get().path).toBe(newPath);
+  expect(readFileSync(newPath, 'utf8')).toBe('new');
 });
