@@ -6,11 +6,12 @@ import { CatalogStore } from '../lib/store.mjs';
 import { Watcher } from '../lib/watcher.mjs';
 import { asideReaders, sourcesStatus } from '../lib/sources.mjs';
 import { collectOnce } from '../lib/collector.mjs';
+import { ClaudeDesktopReader } from '../lib/claude-desktop-reader.mjs';
 import { GeminiDesktopReader } from '../lib/gemini-desktop-reader.mjs';
 import { importPath } from '../lib/importer.mjs';
 import { startServer } from '../lib/server.mjs';
 import { surveyCoverage, REASON_LABEL } from '../lib/coverage.mjs';
-import { CATALOG_DB, COMPACT_HINT_RATIO, DEFAULT_HOST, DEFAULT_PORT, INGEST_ERROR_VISIBLE_S, MEGABYTE } from '../lib/paths.mjs';
+import { CLAUDE_APP_ARTIFACTS_DIR, CATALOG_DB, COMPACT_HINT_RATIO, DEFAULT_HOST, DEFAULT_PORT, INGEST_ERROR_VISIBLE_S, MEGABYTE } from '../lib/paths.mjs';
 import { collectErrorsText, collectProgressText, count, createSpinner } from '../lib/spinner.mjs';
 import { NAME, VERSION } from '../lib/version.mjs';
 import { isNewer, latestVersion } from '../lib/update-check.mjs';
@@ -237,6 +238,7 @@ switch (command) {
     // 빈 카탈로그의 첫 수집은 모든 파일이 "새로 생김"이다. 변경 기록을 그걸로 채우지 않는다.
     store.quietEvents = store.isEmpty();
     for (const reader of readers) console.log(await collectOnce(store, reader));
+    console.log({ claudeApp: await new ClaudeDesktopReader({ captureProjects: true }).sweep(store) });
     console.log({ geminiApp: await new GeminiDesktopReader().sweep(store) });
     store.quietEvents = false;
     console.log(store.counts());
@@ -252,6 +254,37 @@ switch (command) {
     }
     console.log(await importPath(store, target));
     store.close();
+    break;
+  }
+
+  case 'capture-claude-document': {
+    try {
+      const { captureClaudeProjectDocument } = await import('../lib/claude-project-document.mjs');
+      const document = await captureClaudeProjectDocument(CLAUDE_APP_ARTIFACTS_DIR);
+      const running = readRun(dbPath);
+      if (running) {
+        const response = await fetch(`http://${DEFAULT_HOST}:${running.port}/api/import`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: document.path }),
+          signal: AbortSignal.timeout(30_000),
+        });
+        if (!response.ok) throw new Error('Catalog import failed: ' + await response.text());
+        console.log({ ...document, ...await response.json() });
+      } else {
+        const lock = acquireWriterLock(dbPath, { command });
+        try {
+          const catalog = new CatalogStore(dbPath);
+          try { console.log({ ...document, ...await importPath(catalog, document.path) }); }
+          finally { catalog.close(); }
+        } finally {
+          releaseWriterLock(lock);
+        }
+      }
+    } catch (error) {
+      console.error(error.message);
+      process.exitCode = 1;
+    }
     break;
   }
 

@@ -258,6 +258,7 @@ const worktreeLabel = (name) => `⑂ ${name}`;
 function locationNodes(row) {
   const where = row.location;
   if (!where) return [el('span', {}, collectorLabel(row.collector))];
+  if (where.project) return [el('span', { className: 'where-repo' }, where.project)];
   return keep([
     where.repo && el('span', { className: 'where-repo' }, where.repo),
     where.worktree && el('span', { className: 'where-worktree', title: t('where.worktree', { name: where.worktree }) }, worktreeLabel(where.worktree)),
@@ -805,6 +806,14 @@ function sessionLabel(row) {
 
 function treePlacement(row) {
   const where = row.location;
+  if (where?.project) {
+    return {
+      group: { key: 'collector:claude-app', label: collectorLabel('claude-app'), icon: 'session', logo: LOGO_OF_PROVIDER['claude-app'] },
+      folders: [where.project],
+      projectRef: where.projectRef,
+      folderIcon: 'folder',
+    };
+  }
   if (where?.repo) {
     const folders = where.dir === '/' ? [] : where.dir.replace(/\/$/, '').split('/');
     return {
@@ -849,7 +858,7 @@ function buildRepoTree(rows) {
       groups.set(place.group.key, node);
     }
     for (const name of place.folders) {
-      const key = `${node.key}/${name}`;
+      const key = `${node.key}/${place.projectRef ?? name}`;
       if (!node.folders.has(key)) {
         node.folders.set(key, folderNode(key, name, { icon: place.folderIcon, mono: place.mono, flatten: place.flatten }));
       }
@@ -902,6 +911,7 @@ function firstLevel(row) {
 /** 둘째 단은 어디서: 저장소, 저장소 밖, 작업공간이 없으면 작업 제목. */
 function placeOf(row) {
   const where = row.location;
+  if (where?.project) return { key: `claude-project:${where.projectRef}`, label: where.project, icon: 'folder' };
   if (where?.repo) return { key: `repo:${where.repo}`, label: where.repo, icon: 'repo' };
   if (where) return { key: 'elsewhere', label: t('tree.elsewhere'), icon: 'folder' };
   // 묶기에서도 같은 규칙이다. 키는 제목이 없을 때 세션까지 내려가야 서로 안 합쳐진다.
@@ -2630,6 +2640,10 @@ async function showCoverage({ fromRoute = false } = {}) {
     el('ul', {}, ...errors.map((event) => el('li', {},
       el('span', { className: 'danger' }, `${event.code} · ${relativeWhen(event.at)}`),
       el('div', { className: 'mono' }, [event.message, event.path].filter(Boolean).join(' — '))))));
+  const desktop = status.sources?.find((source) => source.collector === 'claude-app');
+  const projectCapture = desktop?.projectCaptureStatus && el('section', {},
+    el('h3', {}, t('coverage.claudeProjects')),
+    el('p', {}, t(`coverage.claudeProjects.${desktop.projectCaptureStatus}`, { n: desktop.openProjectDocumentCount })));
   const sections = data.sources.map((source) =>
     el('section', {},
       el('p', { className: 'mono' }, source.sessionsRoot),
@@ -2647,7 +2661,7 @@ async function showCoverage({ fromRoute = false } = {}) {
       el('p', { className: 'hint' },
         t('coverage.note'))),
   );
-  $('detail').replaceChildren(el('div', { className: 'page' }, el('h2', {}, t('coverage.title')), errorSection, ...sections.flat().filter(Boolean)));
+  $('detail').replaceChildren(el('div', { className: 'page' }, el('h2', {}, t('coverage.title')), errorSection, projectCapture, ...sections.flat().filter(Boolean)));
 }
 
 // ── 숨김 규칙 ────────────────────────────────────────────────────────────
