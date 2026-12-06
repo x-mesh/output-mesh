@@ -28,6 +28,8 @@ const DONE = {
   npm: true,
   ghRelease: true,
   branchesMissingTag: [],
+  tagAgeS: 3600,
+  runAgeS: 3500,
 };
 
 describe('changelogNotes', () => {
@@ -72,6 +74,13 @@ describe('nextStep', () => {
     expect(at({ npm: false, run: null })).toBe('run-workflow');
     expect(at({ npm: false, run: { id: 7, status: 'completed', conclusion: 'failure' } })).toBe('rerun-workflow');
   });
+  test('a run not listed yet right after the tag push is waited for, not started twice', () => {
+    expect(at({ npm: false, ghRelease: false, run: null, tagAgeS: 5 })).toBe('wait-workflow-start');
+  });
+  test('a successful run whose version npm does not show yet is waited for, not rerun', () => {
+    expect(at({ npm: false, runAgeS: 30 })).toBe('wait-registry');
+    expect(at({ npm: false, runAgeS: 3600 })).toBe('inspect');
+  });
   test('a published version without a GitHub release gets one', () => {
     expect(at({ ghRelease: false })).toBe('create-release');
   });
@@ -84,6 +93,7 @@ describe('commandFor', () => {
   test('fills the version, commit and run id', () => {
     expect(commandFor('tag', DONE)).toBe('git tag -a v0.2.0 abc123 -m v0.2.0 && git push origin v0.2.0');
     expect(commandFor('wait-workflow', DONE)).toBe('gh run watch 7 --exit-status');
+    expect(commandFor('wait-registry', DONE)).toBe('npm view output-mesh@0.2.0 version --prefer-online');
   });
   test('terminal steps have no command', () => {
     expect(commandFor('done', DONE)).toBeNull();

@@ -8,6 +8,10 @@ lives in `package.json`; `output-mesh --version` and the explorer footer show it
 
 ## [Unreleased]
 
+### Fixed
+
+- **release:** the release state no longer asks to start the workflow by hand right after a tag push, or to rerun a successful workflow while npm is still processing the version
+
 ## [0.15.1] - 2026-12-06
 
 ### Added
