@@ -24,6 +24,7 @@ description: output-mesh 를 배포하거나 끊긴 배포를 이어 간다. 태
 3. 1번으로 돌아간다. `done` · `nothing-to-release` 가 나오면 멈추고 결과를 보고한다.
 
 같은 `next` 가 두 번 연달아 나오면 그 단계가 실패한 것이다. 다시 실행하지 말고 원인을 본다.
+`wait-*` 단계만 예외다. 기다리는 것이 그 단계라서 되풀이해서 나온다.
 
 ## 단계
 
@@ -34,11 +35,13 @@ description: output-mesh 를 배포하거나 끊긴 배포를 이어 간다. 태
 | `push-tag` | 태그가 로컬에만 있다 | `command` 그대로 |
 | `fetch-tags` | 태그가 원격에만 있다 | `command` 그대로 |
 | `run-workflow` | 태그는 있는데 워크플로 실행이 없다 | `command` 그대로 |
+| `wait-workflow-start` | 태그를 막 올렸고 실행이 아직 목록에 없다 | 15초쯤 두고 다시 읽는다. 손으로 돌리면 두 번 돈다 |
 | `wait-workflow` | 워크플로가 도는 중 | `command` 로 끝날 때까지 기다린다 |
+| `wait-registry` | 워크플로는 성공했는데 npm 이 아직 그 버전을 안 보여 준다 | 30초쯤 두고 다시 읽는다(실측 2분 남짓). 다시 돌리지 않는다 |
 | `rerun-workflow` | 워크플로가 실패했고 npm 에 버전이 없다 | 실패 로그부터 본다. 코드 문제면 고쳐서 새 패치 버전으로 낸다. 일시 장애일 때만 다시 돌린다 |
 | `create-release` | npm 에는 있는데 GitHub 릴리스가 없다 | `command` 그대로 |
 | `sync-branches` | `main` 이나 `develop` 이 태그를 담지 않는다 | `facts.branchesMissingTag` 의 브랜치를 `git-kit` 으로 맞춘다. 갈라졌으면 멈추고 묻는다 |
-| `inspect` | CHANGELOG 에 그 버전 칸은 있는데 릴리스 커밋을 못 찾았다 | 멈추고 상태를 보고한다 |
+| `inspect` | CHANGELOG 에 그 버전 칸은 있는데 릴리스 커밋을 못 찾았다. 또는 워크플로가 성공하고 15분이 지나도 npm 에 없다 | 멈추고 상태를 보고한다 |
 
 워크플로와 이 스크립트는 같은 사실을 보고 건너뛴다. 워크플로를 다시 돌려도 이미 올라간 npm 버전과
 이미 있는 릴리스는 건너뛰므로, 실패한 실행을 다시 돌리는 것도 안전하다.

@@ -10,6 +10,10 @@ const PACKAGE = 'output-mesh';
 const WORKFLOW = 'publish.yml';
 const BRANCHES = ['main', 'develop'];
 const UNRELEASED = 'Unreleased';
+// 태그를 올리고 실행이 목록에 잡히기까지(실측 10초 남짓), 워크플로가 성공하고 npm 이 그 버전을
+// 보여 주기까지(실측 2분 남짓) 틈이 있다. 그 사이의 "없음"은 실패가 아니라 아직이다.
+export const WORKFLOW_START_GRACE_S = 300;
+export const REGISTRY_GRACE_S = 900;
 
 export function changelogNotes(text, version) {
   const lines = text.split('\n');
@@ -26,7 +30,9 @@ export const STEPS = {
   'push-tag': 'git push origin v{v}',
   'fetch-tags': 'git fetch --tags',
   'run-workflow': `gh workflow run ${WORKFLOW} --ref v{v}`,
+  'wait-workflow-start': `gh run list --workflow ${WORKFLOW} --branch v{v} --limit 1`,
   'wait-workflow': 'gh run watch {run} --exit-status',
+  'wait-registry': `npm view ${PACKAGE}@{v} version --prefer-online`,
   'rerun-workflow': 'gh run view {run} --log-failed  # 원인을 본 뒤: gh run rerun {run} --failed',
   'create-release': 'bun scripts/release.mjs notes {v} > "$TMPDIR/notes.md" && gh release create v{v} --verify-tag --title v{v} --notes-file "$TMPDIR/notes.md"',
   'sync-branches': 'GK_AGENT=1 git-kit context --include=remotes  # main · develop 이 v{v} 를 담도록 맞춘다',
@@ -44,7 +50,11 @@ export function nextStep(f) {
   if (!f.tagLocal) return 'fetch-tags';
   if (!f.npm || !f.ghRelease) {
     if (f.run && f.run.status !== 'completed') return 'wait-workflow';
-    if (!f.npm) return f.run ? 'rerun-workflow' : 'run-workflow';
+    if (!f.npm) {
+      if (!f.run) return f.tagAgeS < WORKFLOW_START_GRACE_S ? 'wait-workflow-start' : 'run-workflow';
+      if (f.run.conclusion !== 'success') return 'rerun-workflow';
+      return f.runAgeS < REGISTRY_GRACE_S ? 'wait-registry' : 'inspect';
+    }
     return 'create-release';
   }
   if (f.branchesMissingTag.length) return 'sync-branches';
@@ -69,10 +79,12 @@ function readFacts(version, current) {
   const changelog = readFileSync('CHANGELOG.md', 'utf8');
   const tag = `v${version}`;
   const runs = sh(['gh', 'run', 'list', '--workflow', WORKFLOW, '--branch', tag, '--limit', '1',
-    '--json', 'databaseId,status,conclusion']);
+    '--json', 'databaseId,status,conclusion,updatedAt']);
   const run = runs.ok ? JSON.parse(runs.out || '[]')[0] : undefined;
   sh(['git', 'fetch', '--quiet', 'origin', ...BRANCHES]);
   const tagLocal = sh(['git', 'rev-parse', '-q', '--verify', `refs/tags/${tag}`]).ok;
+  const now = Date.now() / 1000;
+  const tagCreated = Number(sh(['git', 'for-each-ref', `refs/tags/${tag}`, '--format=%(creatordate:unix)']).out);
   return {
     version,
     current,
@@ -82,6 +94,8 @@ function readFacts(version, current) {
     tagLocal,
     tagRemote: sh(['git', 'ls-remote', '--exit-code', '--tags', 'origin', `refs/tags/${tag}`]).ok,
     run: run ? { id: run.databaseId, status: run.status, conclusion: run.conclusion } : null,
+    tagAgeS: tagCreated ? Math.round(now - tagCreated) : null,
+    runAgeS: run ? Math.round(now - Date.parse(run.updatedAt) / 1000) : null,
     npm: sh(['npm', 'view', `${PACKAGE}@${version}`, 'version']).out === version,
     ghRelease: sh(['gh', 'release', 'view', tag, '--json', 'tagName']).ok,
     branchesMissingTag: tagLocal
