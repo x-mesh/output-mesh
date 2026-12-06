@@ -11,6 +11,7 @@ lives in `package.json`; `output-mesh --version` and the explorer footer show it
 ### Added
 
 - **release:** every release tag now also creates a GitHub release with that version's CHANGELOG notes
+- **release:** the publish workflow can be rerun safely: it skips a version already on npm and a release that already exists, and can be started by hand for a tag (`gh workflow run publish.yml --ref v<version>`)
 
 ## [0.15.0] - 2026-12-06
 

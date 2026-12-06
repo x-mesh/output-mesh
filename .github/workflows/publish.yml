@@ -9,6 +9,8 @@ name: publish
 on:
   push:
     tags: ['v*']
+  # 태그가 올라갔는데 실행이 없을 때 되살리는 길. 태그를 ref 로 준다: gh workflow run publish.yml --ref v<버전>
+  workflow_dispatch:
 
 permissions:
   # 태그의 GitHub 릴리스를 만든다. 태그만 올리던 동안 릴리스 목록이 v0.2.0 에 멈춰 있었다.
@@ -47,23 +49,17 @@ jobs:
 
       # 노트가 없으면 배포 전에 멈춘다. npm 에 올린 뒤에 실패하면 버전은 나갔는데 릴리스만 빠진다.
       - name: CHANGELOG 에서 이 버전의 노트를 뽑는다
+        run: bun scripts/release.mjs notes "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
+
+      # 다시 돌린 실행에서는 이미 올라간 버전을 건너뛴다. npm 은 같은 버전을 두 번 받지 않는다.
+      - name: npm 에 올린다
         run: |
           version="${GITHUB_REF_NAME#v}"
-          awk -v v="$version" '
-            $0 ~ "^## \\[" v "\\]" { on = 1; next }
-            on && /^## \[/ { exit }
-            on { lines[++n] = $0 }
-            END {
-              s = 1; while (s <= n && lines[s] == "") s++
-              e = n; while (e >= s && lines[e] == "") e--
-              for (i = s; i <= e; i++) print lines[i]
-            }' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
-          if [ ! -s "$RUNNER_TEMP/notes.md" ]; then
-            echo "CHANGELOG.md has no notes for [$version]"
-            exit 1
+          if [ "$(npm view "output-mesh@$version" version 2>/dev/null)" = "$version" ]; then
+            echo "output-mesh@$version is already on npm"
+          else
+            npm publish
           fi
-
-      - run: npm publish
 
       # 다시 돌린 실행에서는 이미 있는 릴리스를 건너뛴다.
       - name: GitHub 릴리스를 만든다
