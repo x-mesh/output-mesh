@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describeArtifact } from '../lib/search.mjs';
 import { importPath } from '../lib/importer.mjs';
+import { saveClaudeProjectAttachment } from '../lib/claude-project-document.mjs';
 import { CatalogStore } from '../lib/store.mjs';
 import { ClaudeDesktopReader, parseClaudeCacheEntry } from '../lib/claude-desktop-reader.mjs';
 
@@ -425,4 +426,24 @@ test('retries interrupted Code artifact relocation after the cache entry expires
   expect(existsSync(oldPath)).toBe(false);
   expect(store.db.query('SELECT path FROM search_docs WHERE artifact_id = 1').get().path).toBe(newPath);
   expect(readFileSync(newPath, 'utf8')).toBe('new');
+});
+
+test('indexes a downloaded original in its parent Claude project without changing the bytes', async () => {
+  const output = join(dir, 'claude-app-artifacts');
+  const workspace = join(output, 'project-documents', 'chan_Project', 'Sample Project');
+  const document = join(workspace, UUID, 'document.md');
+  mkdirSync(join(document, '..'), { recursive: true });
+  writeFileSync(document, `# Project document\n\n[Claude Desktop 원본](https://claude.ai/code/artifact/${UUID})\n`);
+  await importPath(store, document, { claudeOutputDir: output });
+  const download = join(dir, 'document.md');
+  const body = Buffer.from([0, 0x80, 0xff, 0x0d, 0x0a]);
+  writeFileSync(download, body);
+  const attachment = saveClaudeProjectAttachment({ path: document }, download);
+  await importPath(store, attachment.path, { claudeOutputDir: output });
+  expect(store.byPathKey(document).id).toBe(1);
+  const row = store.byPathKey(attachment.path);
+  expect(row.id).toBe(2);
+  expect(store.originsOf(row.id)).toMatchObject([{ collector: 'claude-app', session_ref: UUID, workspace }]);
+  expect(readFileSync(attachment.path)).toEqual(body);
+  expect(saveClaudeProjectAttachment({ path: document }, download).changed).toBe(false);
 });

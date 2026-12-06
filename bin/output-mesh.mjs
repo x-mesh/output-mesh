@@ -257,29 +257,48 @@ switch (command) {
     break;
   }
 
-  case 'capture-claude-document': {
+  case 'capture-claude-document':
+  case 'capture-claude-project': {
     try {
-      const { captureClaudeProjectDocument } = await import('../lib/claude-project-document.mjs');
-      const document = await captureClaudeProjectDocument(CLAUDE_APP_ARTIFACTS_DIR);
+      const { captureClaudeProjectDocument, captureClaudeProjectDocuments, saveClaudeProjectAttachment } = await import('../lib/claude-project-document.mjs');
+      const project = command === 'capture-claude-project';
+      const result = project
+        ? await captureClaudeProjectDocuments(CLAUDE_APP_ARTIFACTS_DIR, { project: true })
+        : { documents: [await captureClaudeProjectDocument(CLAUDE_APP_ARTIFACTS_DIR)] };
+      if (result.message) throw new Error(result.message);
+      const documents = result.documents;
+      const attachments = args.flatMap((arg, index) => arg === '--attachment' ? [args[index + 1]] : []);
+      if (attachments.some((path) => !path || path.startsWith('--'))) throw new Error('--attachment requires the path of a downloaded file.');
+      const documentId = flag('--document', null);
+      const parent = documentId ? documents.find((document) => document.id === documentId) : documents.length === 1 ? documents[0] : null;
+      if (attachments.length && !parent) throw new Error('Choose the captured parent document with --document ID for the downloaded attachments.');
+      const files = [...documents, ...attachments.map((path) => saveClaudeProjectAttachment(parent, path))];
       const running = readRun(dbPath);
       if (running) {
-        const response = await fetch(`http://${DEFAULT_HOST}:${running.port}/api/import`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ path: document.path }),
-          signal: AbortSignal.timeout(30_000),
-        });
-        if (!response.ok) throw new Error('Catalog import failed: ' + await response.text());
-        console.log({ ...document, ...await response.json() });
+        for (const file of files) {
+          const response = await fetch(`http://${DEFAULT_HOST}:${running.port}/api/import`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path: file.path }),
+            signal: AbortSignal.timeout(30_000),
+          });
+          if (!response.ok) throw new Error('Catalog import failed: ' + await response.text());
+          console.log({ ...file, ...await response.json() });
+        }
       } else {
         const lock = acquireWriterLock(dbPath, { command });
         try {
           const catalog = new CatalogStore(dbPath);
-          try { console.log({ ...document, ...await importPath(catalog, document.path) }); }
-          finally { catalog.close(); }
+          try {
+            for (const file of files) console.log({ ...file, ...await importPath(catalog, file.path) });
+          } finally { catalog.close(); }
         } finally {
           releaseWriterLock(lock);
         }
+      }
+      if (result.unreadable?.length) {
+        console.error('Unreadable Claude Desktop documents: ' + result.unreadable.join(', '));
+        process.exitCode = 1;
       }
     } catch (error) {
       console.error(error.message);
