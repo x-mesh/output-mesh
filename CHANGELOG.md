@@ -8,6 +8,10 @@ lives in `package.json`; `output-mesh --version` and the explorer footer show it
 
 ## [Unreleased]
 
+### Added
+
+- **release:** every release tag now also creates a GitHub release with that version's CHANGELOG notes
+
 ## [0.15.0] - 2026-12-06
 
 ### Added
